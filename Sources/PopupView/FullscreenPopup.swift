@@ -85,7 +85,7 @@ public struct FullscreenPopup<Item: Equatable, PopupContent: View>: ViewModifier
 
     /// Synchronize isPresented changes and animations
     private let eventsQueue = DispatchQueue(label: "eventsQueue", qos: .utility)
-    @State private var eventsSemaphore = DispatchSemaphore(value: 1)
+    @State private var eventsSemaphore = BalancedSemaphore()
 
     init(isPresented: Binding<Bool> = .constant(false),
          item: Binding<Item?> = .constant(nil),
@@ -306,4 +306,33 @@ public struct FullscreenPopup<Item: Equatable, PopupContent: View>: ViewModifier
         }
     }
 
+}
+
+/// DispatchSemaphore that rebalances before dealloc so SwiftUI @State teardown can never
+/// hit the _dispatch_semaphore_dispose abort (fleet patch 3.1.5, 2026-07-19: backgrounding
+/// mid-toggle strands the wait because onAnimationCompleted never fires in background, and
+/// disposing a semaphore whose value is below its initial aborts in libdispatch).
+/// Call sites keep the DispatchSemaphore wait()/signal() names. A waiter still blocked in
+/// wait() strongly retains this object via the [eventsSemaphore] capture, so deinit cannot
+/// race an active wait.
+final class BalancedSemaphore: @unchecked Sendable {  // thread-safe: NSLock-guarded counter + internal semaphore
+    private let sem = DispatchSemaphore(value: 1)
+    private let lock = NSLock()
+    private var outstanding = 0
+
+    func wait() {
+        lock.lock(); outstanding += 1; lock.unlock()
+        sem.wait()
+    }
+
+    func signal() {
+        lock.lock(); outstanding = max(0, outstanding - 1); lock.unlock()
+        sem.signal()
+    }
+
+    deinit {
+        // No other refs exist here; signal once per unconsumed wait so the underlying
+        // semaphore's value is back at (or above) its initial before libdispatch dispose.
+        for _ in 0..<outstanding { sem.signal() }
+    }
 }

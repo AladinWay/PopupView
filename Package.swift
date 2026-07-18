@@ -25,6 +25,10 @@ let package = Package(
             dependencies: [
                 .product(name: "SwiftUIIntrospect", package: "swiftui-introspect"),
             ]
+        ),
+        .testTarget(
+            name: "PopupViewTests",
+            dependencies: ["PopupView"]
         )
     ]
 )
